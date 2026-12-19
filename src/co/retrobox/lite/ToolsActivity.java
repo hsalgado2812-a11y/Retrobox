@@ -80,6 +80,7 @@ public final class ToolsActivity extends Activity {
         if (mode.equals("install")) install();
         else if (mode.equals("diag")) diag();
         else if (mode.equals("optimize")) optimize();
+        else if (mode.equals("ok")) okScreen();
         else settings();
     }
 
@@ -216,12 +217,41 @@ public final class ToolsActivity extends Activity {
             }).show();
     }
 
+    private void okScreen() {
+        title("Reparar boton OK", "1. Cierre RetroArch si esta abierto (en su menu: Cerrar RetroArch).\n"
+            + "2. Pulse ahora el boton OK de su control.\n"
+            + "3. Cuando diga Guardado, pulse Atras y abra RetroArch.\n\n"
+            + "Si pulsa otra tecla por error, pulse de nuevo la correcta: vale la ultima.");
+    }
+
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        int k = e.getKeyCode();
+        boolean nav = k == android.view.KeyEvent.KEYCODE_DPAD_UP || k == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+            || k == android.view.KeyEvent.KEYCODE_DPAD_LEFT || k == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+            || k == android.view.KeyEvent.KEYCODE_BACK || k == android.view.KeyEvent.KEYCODE_HOME;
+        if (mode.equals("ok") && !nav) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                String r;
+                try {
+                    r = Emulator.fixOk(this, k);
+                } catch (Exception ex) {
+                    r = "Error: " + ex.getMessage();
+                }
+                info.setText(r + "\n\nPulse Atras cuando termine.");
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
     private void settings() {
         title("Ajustes", "Juegos en: " + store.library() + "/Juegos\nBIOS en: " + store.data() + "/BIOS"
             + "\nCaratulas: " + store.library() + "/Caratulas/<consola>/<nombre del juego>.png"
             + "\n\nMandos: conectelos antes de abrir un juego. En el juego, Start + Select abre el menu de "
             + "RetroArch; para remapear: Settings > Input.");
         add("Elegir almacenamiento (interno o USB)", new Runnable() { @Override public void run() { chooseRoot(); }});
+        add("Reparar boton OK del control (RetroArch)", new Runnable() { @Override public void run() {
+            startActivity(new Intent(ToolsActivity.this, ToolsActivity.class).putExtra("mode", "ok")); }});
         add("Configurar mandos", new Runnable() { @Override public void run() { screen(Settings.ACTION_BLUETOOTH_SETTINGS); }});
         add("Restablecer configuracion ligera", new Runnable() { @Override public void run() {
             try {

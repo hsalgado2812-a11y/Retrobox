@@ -48,4 +48,41 @@ final class Emulator {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         return Ui.open(a, i);
     }
+
+    /**
+     * Enlaza el boton OK del control en el retroarch.cfg de RetroArch y desactiva el autoconfig,
+     * que es lo que suele pisar estos controles genericos. RetroArch debe estar cerrado: al cerrarse
+     * reescribe su configuracion.
+     */
+    static String fixOk(Activity a, int keyCode) throws java.io.IOException {
+        ApplicationInfo ra = find(a);
+        if (ra == null) return "Primero instale RetroArch.";
+        File cfg = new File(Store.internalRoot() + "/Android/data/" + ra.packageName + "/files/retroarch.cfg");
+        cfg.getParentFile().mkdirs();
+        StringBuilder out = new StringBuilder();
+        if (cfg.exists()) {
+            java.io.BufferedReader in = new java.io.BufferedReader(new java.io.FileReader(cfg));
+            try {
+                for (String l; (l = in.readLine()) != null; ) {
+                    String key = l.contains("=") ? l.substring(0, l.indexOf('=')).trim() : "";
+                    if (key.equals("input_autodetect_enable") || key.startsWith("input_player1_") && key.endsWith("_btn")
+                            && (key.contains("_a_") || key.contains("_b_") || key.contains("_up_") || key.contains("_down_")
+                                || key.contains("_left_") || key.contains("_right_"))) continue;
+                    out.append(l).append('\n');
+                }
+            } finally {
+                in.close();
+            }
+        }
+        String[][] bind = {{"a", "" + keyCode}, {"b", "4"}, {"up", "19"}, {"down", "20"}, {"left", "21"}, {"right", "22"}};
+        out.append("input_autodetect_enable = \"false\"\n");
+        for (String[] b : bind) out.append("input_player1_").append(b[0]).append("_btn = \"").append(b[1]).append("\"\n");
+        java.io.FileOutputStream o = new java.io.FileOutputStream(cfg);
+        try {
+            o.write(out.toString().getBytes("UTF-8"));
+        } finally {
+            o.close();
+        }
+        return "Guardado: tecla " + android.view.KeyEvent.keyCodeToString(keyCode) + " (codigo " + keyCode + ") = OK.\nAtras del control = volver.";
+    }
 }
