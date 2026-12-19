@@ -65,7 +65,8 @@ final class Emulator {
             try {
                 for (String l; (l = in.readLine()) != null; ) {
                     String key = l.contains("=") ? l.substring(0, l.indexOf('=')).trim() : "";
-                    if (key.equals("input_autodetect_enable") || key.startsWith("input_player1_") && key.endsWith("_btn")
+                    if (key.equals("menu_mouse_enable") || key.equals("menu_pointer_enable") || key.equals("input_overlay_enable")
+                            || (keyCode >= 0 && key.equals("input_autodetect_enable")) || keyCode >= 0 && key.startsWith("input_player1_") && key.endsWith("_btn")
                             && (key.contains("_a_") || key.contains("_b_") || key.contains("_up_") || key.contains("_down_")
                                 || key.contains("_left_") || key.contains("_right_"))) continue;
                     out.append(l).append('\n');
@@ -75,14 +76,16 @@ final class Emulator {
             }
         }
         String[][] bind = {{"a", "" + keyCode}, {"b", "4"}, {"up", "19"}, {"down", "20"}, {"left", "21"}, {"right", "22"}};
-        out.append("input_autodetect_enable = \"false\"\n");
-        for (String[] b : bind) out.append("input_player1_").append(b[0]).append("_btn = \"").append(b[1]).append("\"\n");
+        out.append("menu_mouse_enable = \"true\"\nmenu_pointer_enable = \"true\"\ninput_overlay_enable = \"false\"\n");
+        if (keyCode >= 0) out.append("input_autodetect_enable = \"false\"\n");
+        if (keyCode >= 0) for (String[] b : bind) out.append("input_player1_").append(b[0]).append("_btn = \"").append(b[1]).append("\"\n");
         java.io.FileOutputStream o = new java.io.FileOutputStream(cfg);
         try {
             o.write(out.toString().getBytes("UTF-8"));
         } finally {
             o.close();
         }
+        if (keyCode < 0) return "Guardado: clic de raton/puntero activado en RetroArch.";
         return "Guardado: tecla " + android.view.KeyEvent.keyCodeToString(keyCode) + " (codigo " + keyCode + ") = OK.\nAtras del control = volver.";
     }
 }

@@ -218,7 +218,14 @@ public final class ToolsActivity extends Activity {
     }
 
     private void okScreen() {
-        title("Reparar boton OK", "1. Cierre RetroArch si esta abierto (en su menu: Cerrar RetroArch).\n"
+        String r;
+        try {
+            r = Emulator.fixOk(this, -1);
+        } catch (Exception ex) {
+            r = "Error: " + ex.getMessage();
+        }
+        title("Reparar boton OK", r + "\n\nPrueba A (control con puntero o raton): cierre RetroArch y abralo; "
+            + "mueva el puntero y haga clic en las opciones.\n\nPrueba B (control con teclas): 1. Cierre RetroArch si esta abierto (en su menu: Cerrar RetroArch).\n"
             + "2. Pulse ahora el boton OK de su control.\n"
             + "3. Cuando diga Guardado, pulse Atras y abra RetroArch.\n\n"
             + "Si pulsa otra tecla por error, pulse de nuevo la correcta: vale la ultima.");
