@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#121212">
+<title>Mi Música</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#121212;color:#eee;font:16px system-ui,sans-serif;padding-bottom:190px}
+header{position:sticky;top:0;background:#121212;padding:10px 12px;z-index:2}
+nav,.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+button,select,input{font:inherit;border-radius:20px;border:0;padding:10px 14px;background:#282828;color:#eee}
+button.on,button.main{background:#1db954;color:#000;font-weight:600}
+input,select{width:100%;margin-top:8px}
+ul{list-style:none;margin:0;padding:0 12px}
+li{display:flex;align-items:center;gap:8px;border-bottom:1px solid #242424;padding:8px 0}
+li .t{flex:1;min-width:0;overflow-wrap:anywhere}
+li small{display:block;color:#999}
+li.now .t{color:#1db954}
+li button{padding:8px 12px}
+#player{position:fixed;left:0;right:0;bottom:0;background:#181818;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+#title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+audio{width:100%;margin-top:6px}
+#player .row{justify-content:center}
+#status{color:#bbb;font-size:14px;padding:4px 12px}
+section{padding:0 12px}
+a{color:#1db954}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+<nav>
+<button data-v="lib" class="on">Biblioteca</button>
+<button data-v="fav">Favoritos</button>
+<button data-v="pl">Playlists</button>
+<button data-v="set">Ajustes</button>
+</nav>
+<div id="filters">
+<input id="q" type="search" placeholder="Buscar canción o artista">
+<select id="folder"></select>
+<div class="row"><button id="shuffle" class="main">▶ Aleatorio</button></div>
+</div>
+<div id="plbar" hidden>
+<select id="plsel"></select>
+<div class="row"><button id="plplay" class="main">▶ Reproducir</button><button id="plnew">Nueva</button><button id="pldel">Borrar</button></div>
+</div>
+</header>
+<div id="status"></div>
+<section id="set" hidden>
+<p>1. Pega tu clave de API de Google (queda guardada solo en este celular).</p>
+<input id="key" type="password" placeholder="Clave de API" autocomplete="off">
+<p>2. Elige las carpetas. Empieza solo con Champeta.</p>
+<div id="sources"></div>
+<div class="row"><button id="scan" class="main">Cargar música</button></div>
+<p>Respaldo de playlists y favoritos:</p>
+<div class="row"><button id="exp">Guardar copia</button><button id="imp">Restaurar copia</button></div>
+<input id="file" type="file" accept=".json" hidden>
+</section>
+<ul id="list"></ul>
+<div id="player">
+<div id="title">Nada sonando</div>
+<audio id="audio" controls preload="auto"></audio>
+<div class="row"><button id="prev">⏮</button><button id="next">⏭</button></div>
+</div>
+<script>
+const SOURCES=[
+ {id:'1PZiqeT24VqkZtJFUiO1rGvRqZxYF_Ztq',name:'Champeta'},
+ {id:'1Sh52AXtwicmQAA6eydV1Wd6-7ScX3Ald',name:'Biblioteca colombiana'},
+ {id:'1LtNkZnQLd_8Qe6LSIKybyOwi2mohMy01',name:'Biblioteca 2 TB'}];
+const API='https://www.googleapis.com/drive/v3/files';
+const $=id=>document.getElementById(id);
+const audio=$('audio');
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{status('No se pudo guardar en este navegador')}};
+let key=load('key',''),enabled=load('enabled',[SOURCES[0].id]),favs=load('favs',[]),pls=load('pls',{});
+let songs=[],view='lib',queue=[],pos=0,fails=0,scanning=false;
+const status=t=>$('status').textContent=t;
+
+// Guardado del índice de canciones
+const db=new Promise((ok,no)=>{const r=indexedDB.open('musica',1);r.onupgradeneeded=()=>r.result.createObjectStore('idx');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const tx=async(mode,fn)=>{const d=await db;return new Promise((ok,no)=>{const t=d.transaction('idx',mode),r=fn(t.objectStore('idx'));t.oncomplete=()=>ok(r.result);t.onerror=()=>no(t.error)})};
+
+async function listFolder(id){
+ let out=[],token='';
+ do{
+  const p=new URLSearchParams({q:`'${id}' in parents and trashed=false`,pageSize:1000,key,supportsAllDrives:true,includeItemsFromAllDrives:true,
+   fields:'nextPageToken,files(id,name,mimeType,shortcutDetails)'});
+  if(token)p.set('pageToken',token);
+  let r;
+  for(let i=0;;i++){
+   r=await fetch(API+'?'+p);
+   if(r.ok||i>=4||![403,429,500,503].includes(r.status))break;
+   await new Promise(s=>setTimeout(s,1000*2**i));
+  }
+  const j=await r.json();
+  if(!r.ok)throw new Error(j.error?.message||r.status);
+  out.push(...j.files);token=j.nextPageToken||'';
+ }while(token);
+ return out;
+}
+
+async function scanSource(src){
+ const found=[],seen=new Set(),todo=[{id:src.id,path:[src.name]}];
+ let errors=0,done=0;
+ while(todo.length){
+  await Promise.all(todo.splice(0,5).map(async f=>{
+   if(seen.has(f.id))return;seen.add(f.id);
+   let items;
+   try{items=await listFolder(f.id)}catch(e){if(f.id===src.id)throw e;errors++;return}
+   for(const x of items){
+    const id=x.shortcutDetails?.targetId||x.id,mime=x.shortcutDetails?.targetMimeType||x.mimeType;
+    if(mime==='application/vnd.google-apps.folder')todo.push({id,path:[...f.path,x.name]});
+    else if(mime.startsWith('audio/')||/\.(mp3|m4a|flac|wav|ogg)$/i.test(x.name))
+     found.push({i:id,n:x.name.replace(/\.(mp3|m4a|flac|wav|ogg)$/i,''),p:f.path.join(' / ')});
+   }
+   done++;
+  }));
+  status(`${src.name}: ${done} carpetas, ${found.length} canciones… (${todo.length} por revisar)`);
+ }
+ await tx('readwrite',s=>s.put(found,src.id));
+ return errors;
+}
+
+async function loadIndex(){
+ songs=[];
+ for(const s of SOURCES)if(enabled.includes(s.id)){
+  const a=await tx('readonly',o=>o.get(s.id));
+  if(a)for(const x of a)songs.push(x);
+ }
+ const folders=[...new Set(songs.map(s=>s.p.split(' / ').slice(0,2).join(' / ')))].sort();
+ $('folder').replaceChildren(new Option('Todas las carpetas',''),...folders.map(f=>new Option(f)));
+ status(songs.length?`${songs.length} canciones`:'Ve a Ajustes y toca "Cargar música".');
+ render();
+}
+
+function filtered(){
+ if(view==='fav')return favs;
+ if(view==='pl')return pls[$('plsel').value]||[];
+ const words=$('q').value.toLowerCase().split(/\s+/).filter(Boolean),f=$('folder').value;
+ return songs.filter(s=>(!f||s.p===f||s.p.startsWith(f+' / '))&&words.every(w=>(s.n+' '+s.p).toLowerCase().includes(w)));
+}
+
+const btn=(label,title,fn)=>{const b=document.createElement('button');b.textContent=label;b.title=title;b.setAttribute('aria-label',title);b.onclick=e=>{e.stopPropagation();fn()};return b};
+
+function render(){
+ $('filters').hidden=view!=='lib';$('plbar').hidden=view!=='pl';$('set').hidden=view!=='set';
+ $('list').replaceChildren();
+ if(view==='set')return;
+ const items=filtered();
+ items.slice(0,200).forEach((s,i)=>{
+  const li=document.createElement('li'),t=document.createElement('div'),sm=document.createElement('small');
+  t.className='t';t.textContent=s.n;sm.textContent=s.p;t.append(sm);
+  if(queue[pos]?.i===s.i)li.className='now';
+  li.onclick=()=>start(items,i);
+  const fav=favs.some(x=>x.i===s.i);
+  li.append(t,btn(fav?'♥':'♡','Favorito',()=>{favs=fav?favs.filter(x=>x.i!==s.i):[...favs,s];save('favs',favs);render()}));
+  li.append(view==='pl'
+   ?btn('✕','Quitar de la playlist',()=>{const n=$('plsel').value;pls[n]=pls[n].filter(x=>x.i!==s.i);save('pls',pls);render()})
+   :btn('＋','Agregar a playlist',()=>addTo(s)));
+  $('list').append(li);
+ });
+ if(items.length>200){const li=document.createElement('li');li.textContent=`Mostrando 200 de ${items.length}. Usa el buscador.`;$('list').append(li)}
+}
+
+function fillPls(sel){$('plsel').replaceChildren(...Object.keys(pls).map(n=>new Option(n)));if(sel)$('plsel').value=sel}
+function addTo(s){
+ const names=Object.keys(pls);
+ const a=prompt('Nombre de la playlist'+(names.length?' (tienes: '+names.join(', ')+')':''),names.at(-1)||'Mi playlist');
+ if(!a?.trim())return;
+ const n=a.trim();if(!Object.hasOwn(pls,n))pls[n]=[];
+ if(!pls[n].some(x=>x.i===s.i))pls[n].push(s);
+ save('pls',pls);fillPls(n);status('Agregada a '+n);
+}
+
+function mix(a){a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a}
+function start(list,i){queue=[...list];pos=i;fails=0;play()}
+function play(){
+ const s=queue[pos];if(!s)return;
+ audio.src=`${API}/${s.i}?alt=media&key=${encodeURIComponent(key)}`;
+ audio.play().catch(()=>{});
+ $('title').textContent=s.n;
+ if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:s.n,artist:s.p,artwork:[{src:'icon-512.png',sizes:'512x512',type:'image/png'}]});
+ render();
+}
+function step(d){if(!queue.length)return;pos=(pos+d+queue.length)%queue.length;play()}
+audio.onended=()=>step(1);
+audio.onplaying=()=>{fails=0;status('')};
+audio.onerror=()=>{
+ if(!queue.length)return;
+ if(++fails<3){status('No se pudo abrir una canción, paso a la siguiente');step(1)}
+ else status('Fallaron 3 canciones seguidas. Revisa internet y la clave; si todo está bien, Google puede estar bloqueando las descargas por un rato.');
+};
+$('next').onclick=()=>step(1);$('prev').onclick=()=>step(-1);
+if('mediaSession'in navigator){navigator.mediaSession.setActionHandler('nexttrack',()=>step(1));navigator.mediaSession.setActionHandler('previoustrack',()=>step(-1))}
+
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{view=b.dataset.v;document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));render()});
+$('q').oninput=render;$('folder').onchange=render;$('plsel').onchange=render;
+$('shuffle').onclick=()=>{const a=filtered();if(a.length)start(mix(a),0)};
+$('plplay').onclick=()=>{const a=filtered();if(a.length)start(a,0)};
+$('plnew').onclick=()=>{const n=prompt('Nombre de la nueva playlist')?.trim();if(!n)return;if(!Object.hasOwn(pls,n))pls[n]=[];save('pls',pls);fillPls(n);render()};
+$('pldel').onclick=()=>{const n=$('plsel').value;if(n&&confirm('¿Borrar la playlist '+n+'?')){delete pls[n];save('pls',pls);fillPls();render()}};
+
+$('key').value=key;
+$('key').onchange=()=>{key=$('key').value.trim();save('key',key)};
+SOURCES.forEach(s=>{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.style.width='auto';c.checked=enabled.includes(s.id);
+ c.onchange=()=>{enabled=c.checked?[...enabled,s.id]:enabled.filter(x=>x!==s.id);save('enabled',enabled);loadIndex()};
+ l.style.display='block';l.append(c,' '+s.name);$('sources').append(l)});
+$('scan').onclick=async()=>{
+ if(scanning)return;
+ if(!key)return status('Primero pega la clave de API.');
+ scanning=true;$('scan').disabled=true;
+ try{let errors=0;for(const s of SOURCES)if(enabled.includes(s.id))errors+=await scanSource(s);
+  await loadIndex();if(errors)status(`${songs.length} canciones. No se pudieron leer ${errors} carpetas.`)}
+ catch(e){status('Error: '+e.message)}
+ scanning=false;$('scan').disabled=false;
+};
+$('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({favs,pls})],{type:'application/json'}));a.download='mis-playlists.json';a.click()};
+$('imp').onclick=()=>$('file').click();
+$('file').onchange=async()=>{try{const d=JSON.parse(await $('file').files[0].text());if(!Array.isArray(d.favs)||typeof d.pls!=='object')throw 0;favs=d.favs;pls=d.pls;save('favs',favs);save('pls',pls);fillPls();status('Copia restaurada')}catch{status('Ese archivo no es una copia válida')}};
+fillPls();loadIndex();
+</script>
+</body>
+</html>
