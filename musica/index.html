@@ -103,37 +103,67 @@ async function listFolder(id){
  return out;
 }
 
-async function scanSource(src){
- const found=[],seen=new Set(),todo=[{id:src.id,path:[src.name]}];
- let errors=0,done=0;
+async function scanSource(src,refresh){
+ const get=k=>tx('readonly',o=>o.get(k));
+ let st=await get(src.id+':p');
+ let found=await get(src.id);
+ if(!st){
+  if(found&&!refresh)return 0;
+  st={todo:[{id:src.id,path:[src.name]}],seen:[]};found=[];
+ }
+ found=found||[];
+ const todo=st.todo,seen=new Set(st.seen),have=new Set(found.map(x=>x.i)),failed=[];
+ let rounds=0;
+ const keep=()=>tx('readwrite',o=>{o.put({todo:[...todo,...failed],seen:[...seen]},src.id+':p');return o.put(found,src.id)});
  while(todo.length){
   await Promise.all(todo.splice(0,5).map(async f=>{
-   if(seen.has(f.id))return;seen.add(f.id);
+   if(seen.has(f.id))return;
    let items;
-   try{items=await listFolder(f.id)}catch(e){if(f.id===src.id)throw e;errors++;return}
+   try{items=await listFolder(f.id)}catch(e){failed.push(f);return}
+   seen.add(f.id);
    for(const x of items){
     const id=x.shortcutDetails?.targetId||x.id,mime=x.shortcutDetails?.targetMimeType||x.mimeType;
     if(mime==='application/vnd.google-apps.folder')todo.push({id,path:[...f.path,x.name]});
-    else if(mime.startsWith('audio/')||/\.(mp3|m4a|flac|wav|ogg)$/i.test(x.name))
-     found.push({i:id,n:x.name.replace(/\.(mp3|m4a|flac|wav|ogg)$/i,''),p:f.path.join(' / ')});
+    else if((mime.startsWith('audio/')||/\.(mp3|m4a|flac|wav|ogg)$/i.test(x.name))&&!have.has(id)){
+     have.add(id);found.push({i:id,n:x.name.replace(/\.(mp3|m4a|flac|wav|ogg)$/i,''),p:f.path.join(' / ')});
+    }
    }
-   done++;
   }));
-  status(`${src.name}: ${done} carpetas, ${found.length} canciones… (${todo.length} por revisar)`);
+  status(`Cargando ${src.name}: ${found.length} canciones, faltan ${todo.length} carpetas. Deja la app abierta.`);
+  if(++rounds%10===0){await keep();if(rounds%50===0||rounds===10)await loadIndex(true)}
+  if(failed.length>=25){todo.push(...failed.splice(0));await keep();throw new Error('Google frenó la carga. Espera unos minutos y toca "Cargar música" para continuar.')}
  }
- await tx('readwrite',s=>s.put(found,src.id));
- return errors;
+ if(failed.length)await keep();
+ else await tx('readwrite',o=>{o.delete(src.id+':p');return o.put(found,src.id)});
+ return failed.length;
 }
 
-async function loadIndex(){
+async function scanAll(refresh){
+ if(scanning)return;
+ if(!key)return status('Primero pega la clave de API.');
+ scanning=true;$('scan').disabled=true;
+ let lock;try{lock=await navigator.wakeLock?.request('screen')}catch{}
+ try{
+  const list=SOURCES.filter(s=>enabled.includes(s.id));
+  if(refresh)for(const s of list)if(await tx('readonly',o=>o.get(s.id+':p'))||!await tx('readonly',o=>o.get(s.id)))refresh=false;
+  let errors=0;for(const s of list)errors+=await scanSource(s,refresh);
+  await loadIndex();
+  if(errors)status(`${songs.length} canciones. Faltaron ${errors} carpetas: toca "Cargar música" para reintentar.`);
+ }catch(e){await loadIndex(true);status(e.message)}
+ lock?.release();scanning=false;$('scan').disabled=false;
+}
+
+async function loadIndex(quiet){
  songs=[];
  for(const s of SOURCES)if(enabled.includes(s.id)){
   const a=await tx('readonly',o=>o.get(s.id));
   if(a)for(const x of a)songs.push(x);
  }
  const folders=[...new Set(songs.map(s=>s.p.split(' / ').slice(0,2).join(' / ')))].sort();
+ const chosen=$('folder').value;
  $('folder').replaceChildren(new Option('Todas las carpetas',''),...folders.map(f=>new Option(f)));
- status(songs.length?`${songs.length} canciones`:'Ve a Ajustes y toca "Cargar música".');
+ $('folder').value=folders.includes(chosen)?chosen:'';
+ if(!quiet)status(songs.length?`${songs.length} canciones`:'Ve a Ajustes y toca "Cargar música".');
  render();
 }
 
@@ -188,7 +218,7 @@ function play(){
 }
 function step(d){if(!queue.length)return;pos=(pos+d+queue.length)%queue.length;play()}
 audio.onended=()=>step(1);
-audio.onplaying=()=>{fails=0;status('')};
+audio.onplaying=()=>{fails=0;if(!scanning)status('')};
 audio.onerror=()=>{
  if(!queue.length)return;
  if(++fails<3){status('No se pudo abrir una canción, paso a la siguiente');step(1)}
@@ -209,22 +239,16 @@ $('key').onchange=()=>{key=$('key').value.trim();save('key',key)};
 SOURCES.forEach(s=>{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.style.width='auto';c.checked=enabled.includes(s.id);
  c.onchange=()=>{enabled=c.checked?[...enabled,s.id]:enabled.filter(x=>x!==s.id);save('enabled',enabled);loadIndex()};
  l.style.display='block';l.append(c,' '+s.name);$('sources').append(l)});
-$('scan').onclick=async()=>{
- if(scanning)return;
- if(!key)return status('Primero pega la clave de API.');
- scanning=true;$('scan').disabled=true;
- try{let errors=0;for(const s of SOURCES)if(enabled.includes(s.id))errors+=await scanSource(s);
-  await loadIndex();if(errors)status(`${songs.length} canciones. No se pudieron leer ${errors} carpetas.`)}
- catch(e){status('Error: '+e.message)}
- scanning=false;$('scan').disabled=false;
-};
+$('scan').onclick=()=>scanAll(true);
 $('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({favs,pls})],{type:'application/json'}));a.download='mis-playlists.json';a.click()};
 $('imp').onclick=()=>$('file').click();
 $('file').onchange=async()=>{try{const d=JSON.parse(await $('file').files[0].text());if(!Array.isArray(d.favs)||typeof d.pls!=='object')throw 0;favs=d.favs;pls=d.pls;save('favs',favs);save('pls',pls);fillPls();status('Copia restaurada')}catch{status('Ese archivo no es una copia válida')}};
 const setup=location.hash.match(/^#key=([\w-]+)$/);
 if(setup){key=setup[1];save('key',key);$('key').value=key;history.replaceState(null,'',location.pathname)}
-onhashchange=()=>{if(location.hash.startsWith('#key='))location.reload()};
-fillPls();loadIndex().then(()=>{if(setup)$('scan').click()});
+const all=location.hash==='#todo';
+if(all){enabled=SOURCES.map(x=>x.id);save('enabled',enabled);history.replaceState(null,'',location.pathname);document.querySelectorAll('#sources input').forEach(c=>c.checked=true)}
+onhashchange=()=>{if(location.hash==='#todo'||location.hash.startsWith('#key='))location.reload()};
+fillPls();loadIndex().then(()=>{if(setup||all)scanAll(false)});
 </script>
 </body>
 </html>
