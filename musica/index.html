@@ -163,7 +163,9 @@ async function loadIndex(quiet){
  const chosen=$('folder').value;
  $('folder').replaceChildren(new Option('Todas las carpetas',''),...folders.map(f=>new Option(f)));
  $('folder').value=folders.includes(chosen)?chosen:'';
- if(!quiet)status(songs.length?`${songs.length} canciones`:'Ve a Ajustes y toca "Cargar música".');
+ let pending=0;
+ for(const x of SOURCES)if(enabled.includes(x.id)&&(await tx('readonly',o=>o.get(x.id+':p'))||!await tx('readonly',o=>o.get(x.id))))pending++;
+ if(!quiet)status(!songs.length?'Ve a Ajustes y toca "Cargar música".':pending?`⏳ Incompleto: ${songs.length} canciones. Continúa en Ajustes → Cargar música.`:`✅ Carga completa: ${songs.length} canciones`);
  render();
 }
 
