@@ -51,9 +51,9 @@ a{color:#1db954}
 </header>
 <div id="status"></div>
 <section id="set" hidden>
-<p>1. Pega tu clave de API de Google (queda guardada solo en este celular).</p>
+<p>1. Clave de API (solo sirve para cargar el catálogo).</p>
 <input id="key" type="password" placeholder="Clave de API" autocomplete="off">
-<p>2. Elige las carpetas. Empieza solo con Champeta.</p>
+<p>2. Elige las carpetas. Marca las que quieras cargar.</p>
 <div id="sources"></div>
 <div class="row"><button id="scan" class="main">Cargar música</button></div>
 <p>Respaldo de playlists y favoritos:</p>
@@ -63,10 +63,12 @@ a{color:#1db954}
 <ul id="list"></ul>
 <div id="player">
 <div id="title">Nada sonando</div>
+<button id="login" class="main" style="width:100%;margin:6px 0">Entrar con Google</button>
 <div id="pstat" style="color:#ffd54f;font-size:14px" role="status"></div>
 <audio id="audio" controls preload="auto"></audio>
 <div class="row"><button id="prev">⏮</button><button id="next">⏭</button></div>
 </div>
+<script src="https://accounts.google.com/gsi/client" async></script>
 <script>
 const SOURCES=[
  {id:'1PZiqeT24VqkZtJFUiO1rGvRqZxYF_Ztq',name:'Champeta'},
@@ -75,6 +77,7 @@ const SOURCES=[
 const API='https://www.googleapis.com/drive/v3/files';
 const $=id=>document.getElementById(id);
 const audio=$('audio');
+const CLIENT_ID='856519685867-tf7k64t909gv3u3ro8bv1vlkhvcnk4gv.apps.googleusercontent.com';
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{status('No se pudo guardar en este navegador')}};
 let key=load('key',''),enabled=load('enabled',[SOURCES[0].id]),favs=load('favs',[]),pls=load('pls',{});
@@ -93,7 +96,7 @@ async function listFolder(id){
   if(token)p.set('pageToken',token);
   let r;
   for(let i=0;;i++){
-   r=await fetch(API+'?'+p);
+   r=await fetch(API+'?'+p,valid()?{headers:auth()}:{});
    if(r.ok||i>=4||![403,429,500,503].includes(r.status))break;
    await new Promise(s=>setTimeout(s,1000*2**i));
   }
@@ -213,41 +216,66 @@ function addTo(s){
 function mix(a){a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a}
 function start(list,i){queue=[...list];pos=i;fails=0;play()}
 const ps=t=>$('pstat').textContent=t;
-let timer,last='';
-function play(){
+let session=load('session',null),client,last='',ctl,current,ready,waiting=false;
+const valid=()=>session&&session.exp>Date.now()+30000;
+const auth=()=>({Authorization:'Bearer '+session.token});
+function loginButton(){const soon=!valid()||session.exp<Date.now()+600000;$('login').hidden=!soon;$('login').textContent=valid()?'Renovar sesión (vence pronto)':'Entrar con Google'}
+setInterval(loginButton,30000);
+$('login').onclick=()=>{
+ if(!window.google?.accounts)return ps('Google aún no carga. Revisa internet y vuelve a tocar.');
+ client??=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:'https://www.googleapis.com/auth/drive.readonly',
+  callback:r=>{
+   if(!r.access_token||!google.accounts.oauth2.hasGrantedAllScopes(r,'https://www.googleapis.com/auth/drive.readonly'))return ps('Falta el permiso: vuelve a entrar y marca la casilla de Google Drive.');
+   session={token:r.access_token,exp:Date.now()+r.expires_in*1000};save('session',session);loginButton();ps('Sesión iniciada');
+   if(waiting){waiting=false;play()}else if(!queue.length)ps('Sesión iniciada. Toca Aleatorio.');
+  },
+  error_callback:e=>ps('No se abrió el ingreso de Google ('+e.type+')')});
+ client.requestAccessToken({prompt:''});
+};
+async function download(s,signal){
+ const r=await fetch(`${API}/${s.i}?alt=media&supportsAllDrives=true`,{headers:auth(),signal});
+ if(!r.ok){const e=(await r.json().catch(()=>({}))).error;throw Object.assign(new Error(`${r.status} ${e?.errors?.[0]?.reason||e?.message||''}`),{status:r.status})}
+ return URL.createObjectURL(await r.blob());
+}
+function skipOrStop(s,reason,stop){
+ if(!stop&&++fails<8&&queue.length>1){last=` · Salté una (motivo: ${reason})`;step(1)}
+ else ps(`No suena. Motivo: ${reason}. Carpeta: ${s.p}`);
+}
+function prefetch(){
+ const s=queue[(pos+1)%queue.length];
+ if(!s||!valid()||ready?.i===s.i)return;
+ if(ready)ready.url.then(u=>u&&URL.revokeObjectURL(u));
+ ready={i:s.i,url:download(s).catch(()=>null)};
+}
+async function play(){
  const s=queue[pos];if(!s)return;
- clearTimeout(timer);ps('Abriendo…'+last);
- timer=setTimeout(async()=>{
-  if(queue[pos]!==s||!audio.paused&&audio.currentTime>0)return;
-  const reason=await why(s);
-  if(queue[pos]===s&&audio.readyState<2)ps(`Tarda en abrir (${reason==='formato de audio que el celular no abre'?'Google sí responde; internet lento o archivo pesado':reason}). Toca ⏭ para pasar.`);
- },15000);
- audio.src=`${API}/${s.i}?alt=media&key=${encodeURIComponent(key)}`;
- audio.play().catch(e=>{if(e.name==='NotAllowedError'){clearTimeout(timer);ps('Toca ▶ para iniciar')}});
- $('title').textContent=s.n;
+ ctl?.abort();const mine=ctl=new AbortController();
+ audio.pause();$('title').textContent=s.n;
  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:s.n,artist:s.p,artwork:[{src:'icon-512.png',sizes:'512x512',type:'image/png'}]});
- render();
+ render();loginButton();
+ if(!valid()){waiting=true;return ps('Toca "Entrar con Google" para escuchar.')}
+ ps('Abriendo…'+last);
+ const limit=setTimeout(()=>mine.abort('lento'),60000);
+ try{
+  let url;
+  if(ready?.i===s.i){const pre=ready;ready=null;url=await pre.url}
+  url??=await download(s,mine.signal);
+  if(mine!==ctl)return URL.revokeObjectURL(url);
+  if(current)URL.revokeObjectURL(current);
+  current=url;audio.src=url;
+  await audio.play().catch(e=>{if(e.name==='NotAllowedError')ps('Toca ▶ para iniciar')});
+ }catch(e){
+  if(mine!==ctl)return;
+  if(e.status===401){session=null;save('session',null);waiting=true;loginButton();return ps('La sesión venció. Toca "Entrar con Google".')}
+  if(mine.signal.aborted)return skipOrStop(s,'internet muy lento');
+  skipOrStop(s,e.status?e.message:'sin conexión con Google',!e.status||e.status===429||/rateLimit/i.test(e.message));
+ }finally{clearTimeout(limit)}
 }
 function step(d){if(!queue.length)return;pos=(pos+d+queue.length)%queue.length;play()}
-audio.onended=()=>step(1);
-audio.onplaying=()=>{fails=0;clearTimeout(timer);ps('Sonando'+last)};
-async function why(s){
- const c=new AbortController();
- try{
-  const r=await fetch(`${API}/${s.i}?alt=media&key=${encodeURIComponent(key)}`,{signal:c.signal});
-  if(r.ok){c.abort();return 'formato de audio que el celular no abre'}
-  const e=(await r.json().catch(()=>({}))).error;
-  return `${r.status} ${e?.errors?.[0]?.reason||e?.message||'bloqueo de Google'}`;
- }catch{return navigator.onLine?'Google rechazó la conexión':'sin internet'}
-}
-audio.onerror=async()=>{
- const s=queue[pos];if(!s)return;
- clearTimeout(timer);ps('No se pudo abrir, revisando el motivo…');
- const reason=await why(s);
- if(queue[pos]!==s)return;
- if(++fails<15&&queue.length>1&&!/sin internet|rechazó|429|automated|bloqueo|rateLimit/i.test(reason)){last=` · Salté una (motivo: ${reason})`;step(1)}
- else ps(`No suena. Motivo: ${reason}. Carpeta: ${s.p}`);
-};
+audio.onended=()=>{last='';step(1)};
+audio.onplaying=()=>{fails=0;ps('Sonando'+last);prefetch()};
+audio.onerror=()=>{const s=queue[pos];if(s&&audio.getAttribute('src'))skipOrStop(s,'el celular no abre este formato')};
+loginButton();
 $('next').onclick=()=>step(1);$('prev').onclick=()=>step(-1);
 if('mediaSession'in navigator){navigator.mediaSession.setActionHandler('nexttrack',()=>step(1));navigator.mediaSession.setActionHandler('previoustrack',()=>step(-1))}
 
