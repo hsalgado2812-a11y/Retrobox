@@ -77,7 +77,7 @@ const audio=$('audio');
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
 const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{status('No se pudo guardar en este navegador')}};
 let key=load('key',''),enabled=load('enabled',[SOURCES[0].id]),favs=load('favs',[]),pls=load('pls',{});
-let songs=[],view='lib',queue=[],pos=0,fails=0,scanning=false;
+let sample={},songs=[],view='lib',queue=[],pos=0,fails=0,scanning=false;
 const status=t=>$('status').textContent=t;
 
 // Guardado del índice de canciones
@@ -182,7 +182,8 @@ function render(){
  $('filters').hidden=view!=='lib';$('plbar').hidden=view!=='pl';$('set').hidden=view!=='set';
  $('list').replaceChildren();
  if(view==='set')return;
- const items=filtered();
+ let items=filtered();
+ if(view==='lib'&&!$('q').value.trim()&&!$('folder').value){if(sample.from!==songs)sample={from:songs,list:mix(songs).slice(0,200)};items=sample.list}
  items.slice(0,200).forEach((s,i)=>{
   const li=document.createElement('li'),t=document.createElement('div'),sm=document.createElement('small');
   t.className='t';t.textContent=s.n;sm.textContent=s.p;t.append(sm);
@@ -195,7 +196,7 @@ function render(){
    :btn('＋','Agregar a playlist',()=>addTo(s)));
   $('list').append(li);
  });
- if(items.length>200){const li=document.createElement('li');li.textContent=`Mostrando 200 de ${items.length}. Usa el buscador.`;$('list').append(li)}
+ if(filtered().length>200){const li=document.createElement('li');li.textContent=`Mostrando 200 de ${filtered().length}. Usa el buscador.`;$('list').append(li)}
 }
 
 function fillPls(sel){$('plsel').replaceChildren(...Object.keys(pls).map(n=>new Option(n)));if(sel)$('plsel').value=sel}
@@ -220,18 +221,30 @@ function play(){
 }
 function step(d){if(!queue.length)return;pos=(pos+d+queue.length)%queue.length;play()}
 audio.onended=()=>step(1);
-audio.onplaying=()=>{fails=0;if(!scanning)status('')};
-audio.onerror=()=>{
- if(!queue.length)return;
- if(++fails<3){status('No se pudo abrir una canción, paso a la siguiente');step(1)}
- else status('Fallaron 3 canciones seguidas. Revisa internet y la clave; si todo está bien, Google puede estar bloqueando las descargas por un rato.');
+audio.onplaying=()=>{fails=0};
+async function why(s){
+ const c=new AbortController();
+ try{
+  const r=await fetch(`${API}/${s.i}?alt=media&key=${encodeURIComponent(key)}`,{signal:c.signal});
+  if(r.ok){c.abort();return 'formato de audio que el celular no abre'}
+  const e=(await r.json().catch(()=>({}))).error;
+  return `${r.status} ${e?.errors?.[0]?.reason||e?.message||'bloqueo de Google'}`;
+ }catch{return navigator.onLine?'Google rechazó la conexión':'sin internet'}
+}
+audio.onerror=async()=>{
+ const s=queue[pos];if(!s)return;
+ status('No se pudo abrir, revisando el motivo…');
+ const reason=await why(s);
+ if(queue[pos]!==s)return;
+ if(++fails<15&&queue.length>1&&!/sin internet|rechazó|429|automated|bloqueo|rateLimit/i.test(reason)){step(1);status(`Salté una canción (motivo: ${reason})`)}
+ else status(`No suena. Motivo: ${reason}. Carpeta: ${s.p}`);
 };
 $('next').onclick=()=>step(1);$('prev').onclick=()=>step(-1);
 if('mediaSession'in navigator){navigator.mediaSession.setActionHandler('nexttrack',()=>step(1));navigator.mediaSession.setActionHandler('previoustrack',()=>step(-1))}
 
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{view=b.dataset.v;document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));render()});
 $('q').oninput=render;$('folder').onchange=render;$('plsel').onchange=render;
-$('shuffle').onclick=()=>{const a=filtered();if(a.length)start(mix(a),0)};
+$('shuffle').onclick=()=>{const a=filtered();if(a.length){start(mix(a),0);status(`Aleatorio entre ${a.length} canciones`)}};
 $('plplay').onclick=()=>{const a=filtered();if(a.length)start(a,0)};
 $('plnew').onclick=()=>{const n=prompt('Nombre de la nueva playlist')?.trim();if(!n)return;if(!Object.hasOwn(pls,n))pls[n]=[];save('pls',pls);fillPls(n);render()};
 $('pldel').onclick=()=>{const n=$('plsel').value;if(n&&confirm('¿Borrar la playlist '+n+'?')){delete pls[n];save('pls',pls);fillPls();render()}};
