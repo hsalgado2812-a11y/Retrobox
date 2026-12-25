@@ -221,7 +221,10 @@ $('scan').onclick=async()=>{
 $('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({favs,pls})],{type:'application/json'}));a.download='mis-playlists.json';a.click()};
 $('imp').onclick=()=>$('file').click();
 $('file').onchange=async()=>{try{const d=JSON.parse(await $('file').files[0].text());if(!Array.isArray(d.favs)||typeof d.pls!=='object')throw 0;favs=d.favs;pls=d.pls;save('favs',favs);save('pls',pls);fillPls();status('Copia restaurada')}catch{status('Ese archivo no es una copia válida')}};
-fillPls();loadIndex();
+const setup=location.hash.match(/^#key=([\w-]+)$/);
+if(setup){key=setup[1];save('key',key);$('key').value=key;history.replaceState(null,'',location.pathname)}
+onhashchange=()=>{if(location.hash.startsWith('#key='))location.reload()};
+fillPls();loadIndex().then(()=>{if(setup)$('scan').click()});
 </script>
 </body>
 </html>
