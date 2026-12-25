@@ -9,7 +9,7 @@
 <link rel="icon" href="icon-192.png">
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#121212;color:#eee;font:16px system-ui,sans-serif;padding-bottom:190px}
+body{margin:0;scroll-padding:0;background:#121212;color:#eee;font:16px system-ui,sans-serif;padding-bottom:250px}
 header{position:sticky;top:0;background:#121212;padding:10px 12px;z-index:2}
 nav,.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 button,select,input{font:inherit;border-radius:20px;border:0;padding:10px 14px;background:#282828;color:#eee}
@@ -63,6 +63,7 @@ a{color:#1db954}
 <ul id="list"></ul>
 <div id="player">
 <div id="title">Nada sonando</div>
+<div id="pstat" style="color:#ffd54f;font-size:14px" role="status"></div>
 <audio id="audio" controls preload="auto"></audio>
 <div class="row"><button id="prev">⏮</button><button id="next">⏭</button></div>
 </div>
@@ -211,17 +212,25 @@ function addTo(s){
 
 function mix(a){a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a}
 function start(list,i){queue=[...list];pos=i;fails=0;play()}
+const ps=t=>$('pstat').textContent=t;
+let timer,last='';
 function play(){
  const s=queue[pos];if(!s)return;
+ clearTimeout(timer);ps('Abriendo…'+last);
+ timer=setTimeout(async()=>{
+  if(queue[pos]!==s||!audio.paused&&audio.currentTime>0)return;
+  const reason=await why(s);
+  if(queue[pos]===s&&audio.readyState<2)ps(`Tarda en abrir (${reason==='formato de audio que el celular no abre'?'Google sí responde; internet lento o archivo pesado':reason}). Toca ⏭ para pasar.`);
+ },15000);
  audio.src=`${API}/${s.i}?alt=media&key=${encodeURIComponent(key)}`;
- audio.play().catch(()=>{});
+ audio.play().catch(e=>{if(e.name==='NotAllowedError'){clearTimeout(timer);ps('Toca ▶ para iniciar')}});
  $('title').textContent=s.n;
  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:s.n,artist:s.p,artwork:[{src:'icon-512.png',sizes:'512x512',type:'image/png'}]});
  render();
 }
 function step(d){if(!queue.length)return;pos=(pos+d+queue.length)%queue.length;play()}
 audio.onended=()=>step(1);
-audio.onplaying=()=>{fails=0};
+audio.onplaying=()=>{fails=0;clearTimeout(timer);ps('Sonando'+last)};
 async function why(s){
  const c=new AbortController();
  try{
@@ -233,18 +242,18 @@ async function why(s){
 }
 audio.onerror=async()=>{
  const s=queue[pos];if(!s)return;
- status('No se pudo abrir, revisando el motivo…');
+ clearTimeout(timer);ps('No se pudo abrir, revisando el motivo…');
  const reason=await why(s);
  if(queue[pos]!==s)return;
- if(++fails<15&&queue.length>1&&!/sin internet|rechazó|429|automated|bloqueo|rateLimit/i.test(reason)){step(1);status(`Salté una canción (motivo: ${reason})`)}
- else status(`No suena. Motivo: ${reason}. Carpeta: ${s.p}`);
+ if(++fails<15&&queue.length>1&&!/sin internet|rechazó|429|automated|bloqueo|rateLimit/i.test(reason)){last=` · Salté una (motivo: ${reason})`;step(1)}
+ else ps(`No suena. Motivo: ${reason}. Carpeta: ${s.p}`);
 };
 $('next').onclick=()=>step(1);$('prev').onclick=()=>step(-1);
 if('mediaSession'in navigator){navigator.mediaSession.setActionHandler('nexttrack',()=>step(1));navigator.mediaSession.setActionHandler('previoustrack',()=>step(-1))}
 
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{view=b.dataset.v;document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));render()});
 $('q').oninput=render;$('folder').onchange=render;$('plsel').onchange=render;
-$('shuffle').onclick=()=>{const a=filtered();if(a.length){start(mix(a),0);status(`Aleatorio entre ${a.length} canciones`)}};
+$('shuffle').onclick=()=>{const a=filtered();if(a.length){last='';start(mix(a),0);status(`Aleatorio entre ${a.length} canciones`)}};
 $('plplay').onclick=()=>{const a=filtered();if(a.length)start(a,0)};
 $('plnew').onclick=()=>{const n=prompt('Nombre de la nueva playlist')?.trim();if(!n)return;if(!Object.hasOwn(pls,n))pls[n]=[];save('pls',pls);fillPls(n);render()};
 $('pldel').onclick=()=>{const n=$('plsel').value;if(n&&confirm('¿Borrar la playlist '+n+'?')){delete pls[n];save('pls',pls);fillPls();render()}};
