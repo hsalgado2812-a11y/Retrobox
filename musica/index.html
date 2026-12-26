@@ -69,6 +69,9 @@ body.video{padding-bottom:500px}body.video .time{display:none}
 <p>2. Elige las carpetas. Marca las que quieras cargar.</p>
 <div id="sources"></div>
 <div class="row"><button id="scan" class="main">Cargar música</button></div>
+<p>Voz "Nando Estéreo" entre canciones:</p>
+<select id="jfreq"><option value="1">En cada cambio</option><option value="3">Cada 3 canciones</option><option value="0">Apagada</option></select>
+<div class="row"><button id="jtest">🎙 Probar voz</button></div>
 <p>Respaldo de playlists y favoritos:</p>
 <div class="row"><button id="exp">Guardar copia</button><button id="imp">Restaurar copia</button></div>
 <input id="file" type="file" accept=".json" hidden>
@@ -210,6 +213,26 @@ const GENRES=[
  ['Popular y rancheras','🤠','#a86b2d,#5c3310',/popular|corrido|mexic|vicente|ranchera|yeison|luis alfonso|arelys|peso pluma|firme|carin|nodal/],
  ['Retro','📼','#f953c6,#3a47d5',/retro|flash ?back|70|80s|90|clasic|classic|oro|ayer|recuerdo|nostalg/]];
 let genre='',tagged=null;
+let jfreq=load('jfreq',1),ended=0;
+function say(done){
+ if(!window.speechSynthesis)return done();
+ let finished=false;
+ const end=()=>{if(!finished){finished=true;clearTimeout(wait);done()}};
+ const u=new SpeechSynthesisUtterance('¡Nando Estéreo!');
+ u.lang='es-CO';u.voice=speechSynthesis.getVoices().find(v=>/^es[-_](CO|US|MX|419)/i.test(v.lang))||null;u.rate=.95;u.pitch=.8;
+ u.onend=u.onerror=end;
+ const wait=setTimeout(end,4000);
+ speechSynthesis.cancel();speechSynthesis.speak(u);
+}
+// al terminar una canción: cuña y siguiente (salvo que ya se haya elegido otra)
+function finish(){
+ last='';const s=queue[pos],at=pos;
+ const go=()=>{if(queue[pos]===s&&pos===at)step(1)};
+ if(jfreq&&++ended%jfreq===0){ps('🎙 Nando Estéreo');say(go)}else go();
+}
+$('jfreq').value=jfreq;
+$('jfreq').onchange=()=>{jfreq=+$('jfreq').value;ended=0;save('jfreq',jfreq)};
+$('jtest').onclick=()=>say(()=>{});
 let ytList=load('yt',[]),yt=null,ytReady=false;
 const videoId=t=>/(youtube\.com|youtu\.be)/i.test(t)?t.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/live\/)([\w-]{11})/)?.[1]:null;
 function renameYT(id,title){
@@ -247,7 +270,7 @@ function playYT(s){
    const q=queue[pos];if(!q?.v)return;
    if(e.data===1){fails=0;$('pp').textContent='⏸';ps('Sonando desde YouTube');const d=yt.getVideoData();if(d?.title&&d.video_id===q.v&&q.n!==d.title)renameYT(q.v,d.title)}
    if(e.data===2)$('pp').textContent='▶';
-   if(e.data===0){last='';step(1)}
+   if(e.data===0)finish();
   },
   onError:()=>{const q=queue[pos];if(q?.v)skipOrStop(q,'YouTube no deja reproducirlo aquí')}
  }});
@@ -377,7 +400,7 @@ async function play(){
  }finally{clearTimeout(limit)}
 }
 function step(d){if(!queue.length)return;pos=(pos+d+queue.length)%queue.length;play()}
-audio.onended=()=>{last='';step(1)};
+audio.onended=finish;
 audio.onplaying=()=>{fails=0;ps('Sonando'+last);prefetch()};
 audio.onerror=()=>{const s=queue[pos];if(s&&audio.getAttribute('src'))skipOrStop(s,'el celular no abre este formato')};
 const clock=t=>isFinite(t)?`${t/60|0}:${String(t%60|0).padStart(2,'0')}`:'0:00';
