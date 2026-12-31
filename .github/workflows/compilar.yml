@@ -1,5 +1,8 @@
 name: Compilar RetroBox Lite
-on: [push, workflow_dispatch]
+on:
+  push:
+    paths-ignore: ['loto/**', 'musica/**']
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
